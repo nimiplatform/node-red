@@ -1,0 +1,90 @@
+export interface StarterFlowNode {
+  readonly id: string;
+  readonly type: string;
+  readonly [key: string]: unknown;
+}
+
+export const STARTER_TAB_ID = 'a1b2c3d4e5f60001';
+
+export const DEFAULT_STARTER_FLOWS: readonly StarterFlowNode[] = [
+  {
+    id: STARTER_TAB_ID,
+    type: 'tab',
+    label: 'Welcome Flow',
+    disabled: false,
+    info: 'Pre-wired starter flow: click Trigger Heartbeat to run an Inject -> Function -> Debug pipeline.',
+    env: [],
+  },
+  {
+    id: 'a1b2c3d4e5f60002',
+    type: 'comment',
+    z: STARTER_TAB_ID,
+    name: 'Click Trigger Heartbeat (left button) to test live output, or open Flow Architect ->',
+    info: '',
+    x: 370,
+    y: 90,
+    wires: [],
+  },
+  {
+    id: 'a1b2c3d4e5f60003',
+    type: 'inject',
+    z: STARTER_TAB_ID,
+    name: 'Trigger Heartbeat',
+    props: [
+      { p: 'payload' },
+      { p: 'topic', vt: 'str' },
+    ],
+    repeat: '',
+    crontab: '',
+    once: false,
+    onceDelay: 0.1,
+    topic: 'nimi/heartbeat',
+    payload: '',
+    payloadType: 'date',
+    x: 170,
+    y: 160,
+    wires: [['a1b2c3d4e5f60004']],
+  },
+  {
+    id: 'a1b2c3d4e5f60004',
+    type: 'function',
+    z: STARTER_TAB_ID,
+    name: 'Format Event Summary',
+    func: [
+      'const timestamp = new Date(msg.payload || Date.now()).toISOString();',
+      'msg.payload = {',
+      '    event: "heartbeat",',
+      '    status: "ok",',
+      '    timestamp,',
+      '    message: "Embedded Node-RED runtime is live"',
+      '};',
+      'return msg;',
+    ].join('\n'),
+    outputs: 1,
+    timeout: 0,
+    noerr: 0,
+    initialize: '',
+    finalize: '',
+    libs: [],
+    x: 410,
+    y: 160,
+    wires: [['a1b2c3d4e5f60005']],
+  },
+  {
+    id: 'a1b2c3d4e5f60005',
+    type: 'debug',
+    z: STARTER_TAB_ID,
+    name: 'Debug Output',
+    active: true,
+    tosidebar: true,
+    console: false,
+    tostatus: true,
+    complete: 'payload',
+    targetType: 'msg',
+    statusVal: 'payload.status',
+    statusType: 'auto',
+    x: 650,
+    y: 160,
+    wires: [],
+  },
+];

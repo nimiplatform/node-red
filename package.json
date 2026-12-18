@@ -2,18 +2,36 @@
     "name": "node-red",
     "version": "5.0.11",
     "description": "Low-code programming for event-driven applications",
-    "homepage": "https://nodered.org",
+    "homepage": "https://github.com/nimiplatform/node-red",
     "license": "Apache-2.0",
+    "author": "OpenJS Foundation and Node-RED contributors; Nimi adaptation contributors",
     "repository": {
         "type": "git",
-        "url": "https://github.com/node-red/node-red.git"
+        "url": "git+https://github.com/nimiplatform/node-red.git"
     },
-    "private": "true",
+    "bugs": {
+        "url": "https://github.com/nimiplatform/node-red/issues"
+    },
+    "private": true,
+    "packageManager": "pnpm@10.34.9",
+    "main": "dist-electron/main.js",
     "scripts": {
         "start": "node packages/node_modules/node-red/red.js",
-        "build": "node scripts/build",
+        "dev": "nimi-app dev --shell electron",
+        "dev:shell": "nimi-app dev",
+        "dev:electron": "nimi-app dev --shell electron",
+        "dev:renderer": "node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 4439 --strictPort",
+        "build": "node scripts/build && node node_modules/vite/bin/vite.js build",
+        "build:nodered": "node scripts/build",
         "build-dev": "node scripts/build --dev",
-        "dev": "node scripts/dev",
+        "build:electron": "node node_modules/typescript/bin/tsc -p tsconfig.electron.json && node scripts/nimi-bundle-electron-preload.mjs",
+        "build:electron:production": "node scripts/nimi-clean-electron-production.mjs && node scripts/build && node node_modules/vite/bin/vite.js build && node node_modules/typescript/bin/tsc -p tsconfig.electron.json && node scripts/nimi-bundle-electron-preload.mjs && node scripts/nimi-package-electron-production.mjs",
+        "dev:nodered": "node scripts/dev",
+        "test:app": "vitest run",
+        "check": "nimi-app check",
+        "sync": "nimi-app sync",
+        "pack": "nimi-app pack",
+        "postinstall": "install-electron --no",
         "lint": "eslint packages/node_modules/@node-red/editor-client/src/js",
         "lint:fix": "eslint --fix packages/node_modules/@node-red/editor-client/src/js",
         "verify-deps": "node scripts/verify-package-dependencies.js",
@@ -43,6 +61,9 @@
         }
     ],
     "dependencies": {
+        "@nimiplatform/app-shell": "^0.26.0",
+        "@nimiplatform/kit": "^0.26.0",
+        "@nimiplatform/sdk": "^0.26.0",
         "acorn": "8.19.0",
         "acorn-walk": "8.3.5",
         "ajv": "8.20.0",
@@ -98,18 +119,25 @@
         "uglify-js": "3.19.3",
         "validate-npm-package-name": "7.0.2",
         "ws": "7.5.14",
-        "xml2js": "0.6.2"
+        "xml2js": "0.6.2",
+        "yaml": "^2.9.1"
     },
     "optionalDependencies": {
         "@node-rs/bcrypt": "1.10.7"
     },
     "devDependencies": {
+        "@electron/packager": "^20.3.0",
+        "@nimiplatform/app-tools": "^0.17.0",
+        "@nimiplatform/nimi-coding": "0.7.1",
+        "@types/node": "^24.19.2",
         "archiver": "^7.0.1",
         "chokidar": "^4.0.3",
         "dompurify": "3.4.17",
-        "esbuild": "^0.28.0",
+        "electron": "45.7.0",
+        "esbuild": "^0.28.2",
         "eslint": "^9.39.4",
         "fast-glob": "^3.3.3",
+        "happy-dom": "^17.4.4",
         "i18next-http-backend": "4.0.10",
         "jquery-i18next": "1.3.0",
         "jsdoc": "^4.0.5",
@@ -123,14 +151,18 @@
         "nodemon": "3.1.14",
         "npm-run-all2": "^7.0.2",
         "nyc": "^18.0.0",
+        "pngjs": "^7.0.0",
         "proxy": "^1.0.2",
         "sass": "1.62.1",
         "should": "13.2.3",
         "sinon": "11.1.2",
         "stoppable": "^1.1.0",
-        "supertest": "6.3.3"
+        "supertest": "6.3.3",
+        "typescript": "6.0.3",
+        "vite": "8.3.8",
+        "vitest": "5.0.5"
     },
     "engines": {
-        "node": ">=22.9"
+        "node": ">=24.24.0 <25.0.0"
     }
 }

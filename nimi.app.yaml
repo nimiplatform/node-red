@@ -1,0 +1,78 @@
+schema_version: 2
+manifest_role: submitted-input
+profile: standalone
+app_id: io.github.nimiplatform.node-red
+public_slug: node-red
+carriers:
+  - native
+surface_tone: auto
+access_mode: guest-preview
+locales:
+  en:
+    display_name: Node-RED
+    summary: Low-code visual event-driven IoT and local workflow automation studio powered by an embedded Node.js runtime, with an on-demand Nimi AI Flow Architect.
+  zh:
+    display_name: Node-RED 可视化流程工坊
+    summary: 低代码可视化事件驱动物联网与本地工作流自动化工作室，内置纯 Node.js 运行时引擎，支持按需调用 Nimi AI 流程架构师生成与解读流程。
+app_access:
+  - runtime.consume
+ai_slots:
+  - slot_id: architect
+    capability_contract: text.generate
+    label: AI Flow Architect
+    description: Generates validated Node-RED flow tabs from natural-language automation descriptions and explains active flows in the workspace.
+    required: true
+storage_policy:
+  kind: app-owned-os-storage
+  os_storage_disclosure:
+    - path_pattern: Electron userData within the Nimi host profile (node-red-data/)
+      purpose: Local Node-RED flows (flows.json), encrypted credentials, runtime settings, context data, and optional installed palette nodes
+      expected_size_band: A few KB to tens of MB depending on flows and installed nodes
+    - path_pattern: Electron userData within the Nimi host profile (Local Storage & session data)
+      purpose: Node-RED editor workspace preferences, sidebar tabs, and UI layout
+      expected_size_band: Under 1 MB
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:4439
+    host_source_directory: src-electron
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build:electron:production
+  test_command: pnpm run test:app
+  targets:
+    windows-x86_64:
+      payload_path: dist-electron-package/node-red-nimi-shell-win32-x64
+      runtime_entry: payload/node-red-nimi-shell.exe
+      build_command: pnpm run build:electron:production
+    macos-aarch64:
+      payload_path: dist-electron-package/node-red-nimi-shell-darwin-arm64
+      runtime_entry: payload/node-red-nimi-shell.app/Contents/MacOS/node-red-nimi-shell
+      build_command: pnpm run build:electron:production
+safety_profile:
+  intended_audience: general
+  content_descriptors: []
+  ai:
+    direct_interaction: true
+    interaction_notice: present
+    risk_features: []
+    subject_notice: not-applicable
+    outputs:
+      - modality: text
+        exposure: in-app-only
+        publication_control: not-applicable
+        in_product_notice: present
+        export_visible_marking: not-applicable
+        machine_readable_marking: absent
+  data_practices:
+    publisher_direct_external_network: true
+    telemetry: []
+    third_party_account: none
+    user_content_sharing: none
+    commercial_features: []
+    sensitive_data_categories: []
+  high_impact_decision_uses: []
+metadata:
+  icon: assets/icon.png
+  author: OpenJS Foundation and Node-RED contributors; Nimi adaptation contributors
+  homepage_url: https://github.com/nimiplatform/node-red
+  support_url: https://github.com/nimiplatform/node-red/issues

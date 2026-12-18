@@ -14,6 +14,12 @@
 
 </div>
 
+## Nimi Desktop Adaptation
+
+- **Upstream repository**: https://github.com/node-red/node-red
+- **Upstream baseline commit**: `c3fffa24f4c6be676c9d810c768b4b0ad87c2a3f` (Node-RED v5.0.11, Apache-2.0)
+- **Carrier**: `native` Electron desktop app embedding the full Node-RED Node.js runtime on loopback (`127.0.0.1:0`) with user data stored under Nimi-assigned Electron `userData/node-red-data/` and an on-demand Nimi AI Flow Architect (`architect` `text.generate` slot).
+
 ## Quick Start
 
 Check out https://nodered.org/docs/getting-started/ for full instructions on getting
