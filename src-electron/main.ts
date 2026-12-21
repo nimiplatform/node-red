@@ -5,8 +5,12 @@ import { app, BrowserWindow, ipcMain, Menu, net, protocol, session, shell, webCo
 import { configureNimiElectronAppHostProfile } from '@nimiplatform/kit/shell/electron/host-profile';
 import {
   isNimiNodeRedApiPath,
+  isNodeRedAdminPath,
   NodeRedBackend,
+  NODERED_ADMIN_ROOT,
+  resolveRendererAssetPath,
   type NodeRedAddFlowPayload,
+  type NodeRedReadyInfo,
 } from './backend.js';
 
 declare const __NIMI_ELECTRON_PRODUCTION__: boolean;
@@ -55,6 +59,8 @@ const allowedRendererUrls = [rendererUrl];
 let resettingRenderer = false;
 let quitting = false;
 let backend: NodeRedBackend | undefined;
+let adminAuthHookInstalled = false;
+const appWebContentsIds = new Set<number>();
 
 app.setName('Node-RED');
 if (process.platform === 'win32') {
@@ -97,17 +103,67 @@ function jsonApiResponse(payload: unknown, status = 200): Response {
   });
 }
 
-async function handleNimiNodeRedApi(pathname: string, request: Request): Promise<Response> {
+async function ensureBackendReady(rendererOrigin: string): Promise<NodeRedReadyInfo> {
+  const activeBackend = backend;
+  if (!activeBackend) {
+    throw new Error('Embedded Node-RED runtime is not running.');
+  }
+  const info = await activeBackend.waitForReady();
+  if (!adminAuthHookInstalled && backend === activeBackend) {
+    adminAuthHookInstalled = true;
+    const adminFilterUrls = [
+      `http://${info.host}${NODERED_ADMIN_ROOT}`,
+      `http://${info.host}${NODERED_ADMIN_ROOT}/*`,
+      `ws://${info.host}${NODERED_ADMIN_ROOT}/*`,
+    ];
+    session.defaultSession.webRequest.onBeforeSendHeaders(
+      { urls: adminFilterUrls },
+      (details, callback) => {
+        const parsed = safeParseUrl(details.url);
+        const headers = { ...details.requestHeaders };
+        const allowedInitiator = !details.initiatorOrigin
+          || details.initiatorOrigin === rendererOrigin
+          || details.initiatorOrigin === info.origin;
+        const isAppWindowRequest = typeof details.webContentsId === 'number'
+          && appWebContentsIds.has(details.webContentsId);
+
+        if (
+          backend === activeBackend
+          && isAppWindowRequest
+          && allowedInitiator
+          && parsed
+          && parsed.host === info.host
+          && isNodeRedAdminPath(parsed.pathname)
+        ) {
+          for (const key of Object.keys(headers)) {
+            if (key.toLowerCase() === 'authorization') {
+              delete headers[key];
+            }
+          }
+          headers['Authorization'] = `Bearer ${activeBackend.getAdminToken()}`;
+        }
+        callback({ requestHeaders: headers });
+      },
+    );
+  }
+  return info;
+}
+
+async function handleNimiNodeRedApi(
+  pathname: string,
+  request: Request,
+  rendererOrigin: string,
+): Promise<Response> {
   if (!backend) {
     return jsonApiResponse({ ok: false, error: 'Embedded Node-RED runtime is not running.' }, 503);
   }
 
   try {
     if (pathname === '/api/nimi-nodered/runtime-info' && request.method === 'GET') {
-      const info = await backend.waitForReady();
+      const info = await ensureBackendReady(rendererOrigin);
       return jsonApiResponse({
         ok: true,
-        editorUrl: `${info.origin}/`,
+        editorUrl: info.editorUrl,
         port: info.port,
         userDir: info.userDir,
       });
@@ -167,7 +223,7 @@ void app.whenReady().then(async () => {
   backend = new NodeRedBackend(appRoot, app.getPath('userData'), {
     allowedFrameAncestors: [renderer.origin],
   });
-  void backend.waitForReady().catch((error: unknown) => {
+  void ensureBackendReady(renderer.origin).catch((error: unknown) => {
     process.stderr.write(`[nodered-backend] ${error instanceof Error ? error.message : String(error)}\n`);
   });
 
@@ -183,8 +239,27 @@ void app.whenReady().then(async () => {
   protocol.handle(renderer.protocol.slice(0, -1), async (request) => {
     const url = new URL(request.url);
 
-    // In dev mode (http://), pass requests for the embedded Node-RED loopback server directly through.
+    // In dev mode (http://), pass requests for the embedded Node-RED loopback server through,
+    // attaching the main-owned admin Bearer token exclusively to /_admin paths.
     if (developmentRendererUrl && backend?.getHost() && url.host === backend.getHost()) {
+      if (isNodeRedAdminPath(url.pathname)) {
+        const origin = request.headers.get('origin');
+        const backendOrigin = backend.getOrigin();
+        if (origin && origin !== renderer.origin && origin !== backendOrigin) {
+          return new Response(null, { status: 403 });
+        }
+        const headers = new Headers(request.headers);
+        headers.set('authorization', `Bearer ${backend.getAdminToken()}`);
+        const method = request.method.toUpperCase();
+        const bodyBytes = method !== 'GET' && method !== 'HEAD' ? await request.arrayBuffer() : undefined;
+        return net.fetch(request.url, {
+          method,
+          headers,
+          ...(bodyBytes && bodyBytes.byteLength > 0 ? { body: bodyBytes } : {}),
+          redirect: 'manual',
+          bypassCustomProtocolHandlers: true,
+        });
+      }
       return net.fetch(request, { bypassCustomProtocolHandlers: true });
     }
 
@@ -200,7 +275,7 @@ void app.whenReady().then(async () => {
       if (isCrossSite) {
         return new Response(null, { status: 403 });
       }
-      return handleNimiNodeRedApi(url.pathname, request);
+      return handleNimiNodeRedApi(url.pathname, request, renderer.origin);
     }
 
     if (developmentRendererUrl) {
@@ -208,13 +283,11 @@ void app.whenReady().then(async () => {
     }
 
     const baseDir = path.join(appRoot, 'dist', 'renderer');
-    const requestedPath = url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname);
-    const resolvedFile = path.resolve(baseDir, `.${requestedPath}`);
-    if (
-      resolvedFile.startsWith(baseDir + path.sep)
-      && existsSync(resolvedFile)
-      && statSync(resolvedFile).isFile()
-    ) {
+    const resolvedFile = resolveRendererAssetPath(baseDir, url.pathname);
+    if (!resolvedFile) {
+      return new Response(null, { status: 400 });
+    }
+    if (existsSync(resolvedFile) && statSync(resolvedFile).isFile()) {
       return net.fetch(pathToFileURL(resolvedFile).href);
     }
     return new Response(null, { status: 404 });
@@ -236,6 +309,10 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   quitting = true;
+  if (adminAuthHookInstalled) {
+    adminAuthHookInstalled = false;
+    session.defaultSession.webRequest.onBeforeSendHeaders(null);
+  }
   const activeBackend = backend;
   backend = undefined;
   if (activeBackend) {
@@ -279,6 +356,11 @@ async function createMainWindow(): Promise<void> {
       sandbox: true,
     },
   });
+  const webContentsId = win.webContents.id;
+  appWebContentsIds.add(webContentsId);
+  win.on('closed', () => {
+    appWebContentsIds.delete(webContentsId);
+  });
   chromeHost.bindWindow(win);
 
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -312,7 +394,11 @@ async function createMainWindow(): Promise<void> {
       return;
     }
     const backendOrigin = backend?.getOrigin();
-    const isEmbeddedNodeRed = Boolean(backendOrigin && parsed.origin === backendOrigin);
+    const isEmbeddedNodeRed = Boolean(
+      backendOrigin
+      && parsed.origin === backendOrigin
+      && isNodeRedAdminPath(parsed.pathname),
+    );
     if (!isEmbeddedNodeRed) {
       event.preventDefault();
       if (parsed.origin !== renderer.origin && isSafeExternalUrl(event.url)) {

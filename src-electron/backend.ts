@@ -1,13 +1,16 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import http, { type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
+import type { Duplex } from 'node:stream';
 import { DEFAULT_STARTER_FLOWS } from './starter-flow.js';
 
 export const NIMI_NODERED_API_PREFIX = '/api/nimi-nodered/';
+export const NODERED_ADMIN_ROOT = '/_admin';
+export const NODERED_COMMS_PATH = `${NODERED_ADMIN_ROOT}/comms`;
 
 interface ExpressMiddlewareNext {
   (err?: unknown): void;
@@ -44,6 +47,8 @@ export interface NodeRedReadyInfo {
   readonly port: number;
   readonly host: string;
   readonly origin: string;
+  readonly adminRoot: string;
+  readonly editorUrl: string;
   readonly userDir: string;
 }
 
@@ -65,6 +70,46 @@ export function isNimiNodeRedApiPath(pathname: string): boolean {
   return pathname.startsWith(NIMI_NODERED_API_PREFIX);
 }
 
+export function isNodeRedAdminPath(pathname: string): boolean {
+  return pathname === NODERED_ADMIN_ROOT || pathname.startsWith(`${NODERED_ADMIN_ROOT}/`);
+}
+
+export function resolveRendererAssetPath(
+  baseDir: string,
+  rawPathname: string,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  let decoded: string;
+  try {
+    decoded = rawPathname === '/' ? '/index.html' : decodeURIComponent(rawPathname);
+  } catch {
+    return null;
+  }
+
+  if (!decoded.startsWith('/') || decoded.includes('\0') || decoded.includes('\\')) {
+    return null;
+  }
+
+  if (decoded.split('/').includes('..')) {
+    return null;
+  }
+
+  const normalizedPosix = path.posix.normalize(decoded);
+  if (normalizedPosix === '..' || normalizedPosix.startsWith('/..') || !normalizedPosix.startsWith('/')) {
+    return null;
+  }
+
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedFile = path.resolve(resolvedBase, `.${normalizedPosix}`);
+  const basePrefix = resolvedBase.endsWith(path.sep) ? resolvedBase : `${resolvedBase}${path.sep}`;
+  const candidateCheck = platform === 'win32' ? resolvedFile.toLowerCase() : resolvedFile;
+  const prefixCheck = platform === 'win32' ? basePrefix.toLowerCase() : basePrefix;
+  if (!candidateCheck.startsWith(prefixCheck)) {
+    return null;
+  }
+  return resolvedFile;
+}
+
 export async function ensureStarterFlowFile(
   userDir: string,
   starterFlows: readonly unknown[] = DEFAULT_STARTER_FLOWS,
@@ -83,7 +128,7 @@ export async function ensureStarterFlowFile(
 
 export class NodeRedBackend {
   private readonly lifetime = new AbortController();
-  private readonly hostKey = randomBytes(32).toString('hex');
+  private readonly adminToken = randomBytes(32).toString('hex');
   private readonly userDir: string;
   private readonly allowedFrameAncestors: readonly string[];
   private readonly ready: Promise<NodeRedReadyInfo>;
@@ -117,6 +162,82 @@ export class NodeRedBackend {
     return this.readyInfo?.host ?? null;
   }
 
+  getAdminToken(): string {
+    return this.adminToken;
+  }
+
+  private verifyAdminToken(candidate: string): boolean {
+    const expectedBuffer = Buffer.from(this.adminToken, 'utf8');
+    const candidateBuffer = Buffer.from(candidate, 'utf8');
+    if (expectedBuffer.length !== candidateBuffer.length) {
+      return false;
+    }
+    return timingSafeEqual(expectedBuffer, candidateBuffer);
+  }
+
+  private extractBearerToken(authorizationHeader: string | string[] | undefined): string | null {
+    if (typeof authorizationHeader !== 'string' || !authorizationHeader.startsWith('Bearer ')) {
+      return null;
+    }
+    const token = authorizationHeader.slice('Bearer '.length);
+    if (!token || /\s/u.test(token)) {
+      return null;
+    }
+    return token;
+  }
+
+  private rejectUpgrade(
+    socket: Duplex,
+    statusCode: 400 | 401 | 403 | 503,
+    statusText: string,
+  ): false {
+    try {
+      if (!socket.destroyed && socket.writable) {
+        socket.end(`HTTP/1.1 ${statusCode} ${statusText}\r\nConnection: close\r\n\r\n`);
+      }
+    } catch {
+      // Ignore write errors while tearing down rejected upgrade sockets.
+    }
+    socket.destroy();
+    return false;
+  }
+
+  private allowUpgradeRequest(req: IncomingMessage, socket: Duplex): boolean {
+    let pathname: string;
+    try {
+      pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname;
+    } catch {
+      return this.rejectUpgrade(socket, 400, 'Bad Request');
+    }
+
+    // Leave user-authored websocket in nodes on httpNodeRoot ('/') untouched.
+    if (!isNodeRedAdminPath(pathname)) {
+      return true;
+    }
+
+    const bound = this.readyInfo;
+    if (!bound) {
+      return this.rejectUpgrade(socket, 503, 'Service Unavailable');
+    }
+
+    const hostHeader = (req.headers.host || '').toLowerCase();
+    if (hostHeader !== bound.host) {
+      return this.rejectUpgrade(socket, 403, 'Forbidden');
+    }
+
+    const originHeader = req.headers.origin;
+    if (typeof originHeader === 'string' && originHeader !== bound.origin) {
+      return this.rejectUpgrade(socket, 403, 'Forbidden');
+    }
+
+    const token = this.extractBearerToken(req.headers.authorization);
+    if (!token || !this.verifyAdminToken(token)) {
+      return this.rejectUpgrade(socket, 401, 'Unauthorized');
+    }
+
+    return true;
+  }
+
   private async start(): Promise<NodeRedReadyInfo> {
     await ensureStarterFlowFile(this.userDir);
     this.lifetime.signal.throwIfAborted();
@@ -134,13 +255,26 @@ export class NodeRedBackend {
       expressApp(req, res);
     });
     server.setMaxListeners(0);
+    const originalEmit = server.emit.bind(server) as (
+      eventName: string | symbol,
+      ...args: unknown[]
+    ) => boolean;
+    server.emit = ((eventName: string | symbol, ...args: unknown[]): boolean => {
+      if (eventName === 'upgrade') {
+        const [req, socket] = args as [IncomingMessage, Duplex];
+        if (!this.allowUpgradeRequest(req, socket)) {
+          return true;
+        }
+      }
+      return originalEmit(eventName, ...args);
+    }) as typeof server.emit;
     this.server = server;
 
     const frameAncestorsHeader = this.allowedFrameAncestors.length > 0
       ? `frame-ancestors 'self' ${this.allowedFrameAncestors.join(' ')}`
       : null;
 
-    const securityMiddleware = (
+    const adminMiddleware = (
       req: IncomingMessage,
       res: ExpressResponseLike,
       next: ExpressMiddlewareNext,
@@ -151,18 +285,6 @@ export class NodeRedBackend {
         if (hostHeader !== bound.host) {
           res.status(403).send('Forbidden host');
           return;
-        }
-
-        const method = (req.method || 'GET').toUpperCase();
-        const isMutating = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
-        const providedKey = req.headers['x-nimi-host-key'];
-        const hasValidHostKey = typeof providedKey === 'string' && providedKey === this.hostKey;
-        if (isMutating && !hasValidHostKey) {
-          const originHeader = req.headers.origin;
-          if (!originHeader || originHeader !== bound.origin) {
-            res.status(403).send('Forbidden origin');
-            return;
-          }
         }
       }
 
@@ -178,9 +300,22 @@ export class NodeRedBackend {
       flowFile: 'flows.json',
       flowFilePretty: true,
       coreNodesDir,
-      httpAdminRoot: '/',
+      httpAdminRoot: NODERED_ADMIN_ROOT,
       httpNodeRoot: '/',
-      httpAdminMiddleware: securityMiddleware,
+      httpAdminMiddleware: adminMiddleware,
+      adminAuth: {
+        type: 'credentials',
+        users: [],
+        tokens: (token: unknown): Promise<{ username: string; permissions: string } | null> => {
+          if (typeof token !== 'string' || !this.verifyAdminToken(token)) {
+            return Promise.resolve(null);
+          }
+          return Promise.resolve({
+            username: 'nimi-host',
+            permissions: '*',
+          });
+        },
+      },
       uiHost: '127.0.0.1',
       uiPort: 0,
       diagnostics: {
@@ -204,6 +339,7 @@ export class NodeRedBackend {
         },
       },
       editorTheme: {
+        userMenu: false,
         tours: false,
         projects: {
           enabled: false,
@@ -223,7 +359,10 @@ export class NodeRedBackend {
     };
 
     RED.init(server, settings);
-    expressApp.use('/', RED.httpAdmin);
+    expressApp.use(NODERED_ADMIN_ROOT, RED.httpAdmin);
+    expressApp.use(NODERED_ADMIN_ROOT, (_req: IncomingMessage, res: ExpressResponseLike) => {
+      res.status(404).send('Not found');
+    });
     expressApp.use('/', RED.httpNode);
 
     const flowsStartedPromise = new Promise<void>((resolve) => {
@@ -266,10 +405,13 @@ export class NodeRedBackend {
     });
 
     const host = `127.0.0.1:${port}`;
+    const origin = `http://${host}`;
     const info: NodeRedReadyInfo = {
       port,
       host,
-      origin: `http://${host}`,
+      origin,
+      adminRoot: NODERED_ADMIN_ROOT,
+      editorUrl: `${origin}${NODERED_ADMIN_ROOT}/`,
       userDir: this.userDir,
     };
     this.readyInfo = info;
@@ -282,17 +424,17 @@ export class NodeRedBackend {
 
   async getFlows(): Promise<NodeRedFlowsResponse> {
     const info = await this.ready;
-    const response = await fetch(`${info.origin}/flows`, {
+    const response = await fetch(`${info.origin}${NODERED_ADMIN_ROOT}/flows`, {
       method: 'GET',
       headers: {
         Accept: 'application/json',
         'Node-RED-API-Version': 'v2',
-        'x-nimi-host-key': this.hostKey,
+        Authorization: `Bearer ${this.adminToken}`,
       },
       signal: this.lifetime.signal,
     });
     if (!response.ok) {
-      throw new Error(`Node-RED GET /flows failed with HTTP ${response.status}.`);
+      throw new Error(`Node-RED GET ${NODERED_ADMIN_ROOT}/flows failed with HTTP ${response.status}.`);
     }
     const payload = (await response.json()) as { rev?: unknown; flows?: unknown } | null;
     if (!payload || typeof payload !== 'object') {
@@ -306,23 +448,23 @@ export class NodeRedBackend {
 
   async addFlow(flowPayload: NodeRedAddFlowPayload): Promise<{ id: string }> {
     const info = await this.ready;
-    const response = await fetch(`${info.origin}/flow`, {
+    const response = await fetch(`${info.origin}${NODERED_ADMIN_ROOT}/flow`, {
       method: 'POST',
       headers: {
         Accept: 'application/json',
         'Content-Type': 'application/json',
-        'x-nimi-host-key': this.hostKey,
+        Authorization: `Bearer ${this.adminToken}`,
       },
       body: JSON.stringify(flowPayload),
       signal: this.lifetime.signal,
     });
     if (!response.ok) {
       const errorText = await response.text().catch(() => '');
-      throw new Error(errorText || `Node-RED POST /flow failed with HTTP ${response.status}.`);
+      throw new Error(errorText || `Node-RED POST ${NODERED_ADMIN_ROOT}/flow failed with HTTP ${response.status}.`);
     }
     const result = (await response.json()) as { id?: unknown };
     if (typeof result.id !== 'string' || !result.id) {
-      throw new Error('Node-RED POST /flow did not return a flow id.');
+      throw new Error(`Node-RED POST ${NODERED_ADMIN_ROOT}/flow did not return a flow id.`);
     }
     return { id: result.id };
   }

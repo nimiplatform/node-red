@@ -2,7 +2,6 @@ schema_version: 2
 manifest_role: submitted-input
 profile: standalone
 app_id: io.github.nimiplatform.node-red
-public_slug: node-red
 carriers:
   - native
 surface_tone: auto
