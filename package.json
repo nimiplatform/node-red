@@ -27,7 +27,7 @@
         "build:electron": "node node_modules/typescript/bin/tsc -p tsconfig.electron.json && node scripts/nimi-bundle-electron-preload.mjs",
         "build:electron:production": "node scripts/nimi-clean-electron-production.mjs && node scripts/build && node node_modules/vite/bin/vite.js build && node node_modules/typescript/bin/tsc -p tsconfig.electron.json && node scripts/nimi-bundle-electron-preload.mjs && node scripts/nimi-package-electron-production.mjs",
         "dev:nodered": "node scripts/dev",
-        "test:app": "vitest run",
+        "test:app": "node scripts/nimi-ensure-nodered-built.mjs && vitest run",
         "check": "nimi-app check",
         "sync": "nimi-app sync",
         "pack": "nimi-app pack",
