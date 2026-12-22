@@ -334,6 +334,7 @@ export function mountNodeRedOverlayApp(
   let drawerOpen = false;
   let activeMode: NodeRedAiMode = 'generate';
   let activeAbortController: AbortController | null = null;
+  let accountEpoch = 0;
   let generateOutputText = '';
   let explainOutputText = '';
   let generatePromptDraft = '';
@@ -341,6 +342,8 @@ export function mountNodeRedOverlayApp(
   let resolvedEditorUrl = '';
   let bootPollTimer: ReturnType<typeof setTimeout> | null = null;
   let destroyed = false;
+
+  const isStaleRun = (runEpoch: number): boolean => destroyed || runEpoch !== accountEpoch;
 
   const setStatus = (message: string, tone: 'neutral' | 'error' | 'success' = 'neutral'): void => {
     statusLine.textContent = message;
@@ -459,16 +462,7 @@ export function mountNodeRedOverlayApp(
       return;
     }
 
-    let activeFlows: readonly Record<string, unknown>[] = [];
-    try {
-      const flowsResp = await fetchActiveNodeRedFlows();
-      if (flowsResp.ok && Array.isArray(flowsResp.flows)) {
-        activeFlows = flowsResp.flows;
-      }
-    } catch {
-      // Proceed even if runtime snapshot is momentarily unavailable.
-    }
-
+    const runEpoch = accountEpoch;
     const controller = new AbortController();
     activeAbortController = controller;
     updateStreamingControls(true);
@@ -482,6 +476,20 @@ export function mountNodeRedOverlayApp(
     renderOutput();
 
     try {
+      let activeFlows: readonly Record<string, unknown>[] = [];
+      try {
+        const flowsResp = await fetchActiveNodeRedFlows();
+        if (flowsResp.ok && Array.isArray(flowsResp.flows)) {
+          activeFlows = flowsResp.flows;
+        }
+      } catch {
+        // Proceed even if runtime snapshot is momentarily unavailable.
+      }
+
+      if (isStaleRun(runEpoch) || controller.signal.aborted) {
+        return;
+      }
+
       const result = await runNodeRedAiStream({
         mode,
         promptText,
@@ -489,6 +497,7 @@ export function mountNodeRedOverlayApp(
         signal: controller.signal,
         requireRuntime: options.requireRuntime,
         onDelta: (accumulated) => {
+          if (isStaleRun(runEpoch)) return;
           if (mode === 'generate') {
             generateOutputText = accumulated;
           } else {
@@ -499,6 +508,10 @@ export function mountNodeRedOverlayApp(
           }
         },
       });
+
+      if (isStaleRun(runEpoch)) {
+        return;
+      }
 
       if (result.status === 'connection-required') {
         // Nimi Center handles guidance; show zero redundant error toast.
@@ -550,8 +563,10 @@ export function mountNodeRedOverlayApp(
     } finally {
       if (activeAbortController === controller) {
         activeAbortController = null;
+        if (!destroyed) {
+          updateStreamingControls(false);
+        }
       }
-      updateStreamingControls(false);
     }
   };
 
@@ -667,7 +682,7 @@ export function mountNodeRedOverlayApp(
   window.addEventListener('keydown', handleKeyDown);
 
   // Passive scope lifecycle: NEVER wipe flows or JSON drafts on transient scope: null.
-  // Only cancel in-flight AI streams on disconnect, and clear transient AI prose on explicit sign-out/revocation.
+  // Only cancel in-flight AI streams on disconnect, and clear transient AI prose on explicit sign-out/revocation/account switch.
   const detachScopeLifecycle = attachNodeRedScopeLifecycle(
     document.querySelector('nimi-shell'),
     {
@@ -675,9 +690,14 @@ export function mountNodeRedOverlayApp(
         cancelActiveStream();
       },
       onAccountRevoked: () => {
-        cancelActiveStream();
+        accountEpoch += 1;
+        const pending = activeAbortController;
+        activeAbortController = null;
+        pending?.abort();
         generateOutputText = '';
         explainOutputText = '';
+        setStatus('');
+        updateStreamingControls(false);
         renderOutput();
       },
     },
@@ -693,8 +713,11 @@ export function mountNodeRedOverlayApp(
     getExplainOutputText: () => explainOutputText,
     getFlowJsonDraft: () => flowJsonEditor.value,
     destroy: () => {
+      accountEpoch += 1;
       destroyed = true;
-      cancelActiveStream();
+      const pending = activeAbortController;
+      activeAbortController = null;
+      pending?.abort();
       detachScopeLifecycle();
       if (bootPollTimer) clearTimeout(bootPollTimer);
       window.removeEventListener('keydown', handleKeyDown);

@@ -12,6 +12,7 @@ import {
   validateAndNormalizeFlowInput,
   validateFlowJsonText,
 } from '../../src/nimi/flow-schema.js';
+import { attachNodeRedScopeLifecycle } from '../../src/nimi/shell-bootstrap.js';
 import { mountNodeRedOverlayApp } from '../../src/overlay/app.js';
 
 function createAsyncStream<T>(
@@ -358,6 +359,149 @@ describe('Node-RED overlay passive startup, flow deployment, and transient disco
     }));
     expect(controller.getGenerateOutputText()).toBe('');
     expect(controller.getFlowJsonDraft()).toContain('Heartbeat Monitor');
+
+    controller.destroy();
+  });
+
+  it('enforces App Shell 0.28.0 late-mount revocation, guest view=null, session-changed, and direct viewKey switch semantics', () => {
+    // 1. Late mount when snapshot.revoked === true immediately invokes onAccountRevoked
+    const revokedShell = Object.assign(new EventTarget(), {
+      snapshot: { revoked: true, view: null },
+    });
+    const onRevokedLate = vi.fn();
+    const detachRevoked = attachNodeRedScopeLifecycle(revokedShell, {
+      onAccountRevoked: onRevokedLate,
+    });
+    expect(onRevokedLate).toHaveBeenCalledTimes(1);
+    expect(onRevokedLate).toHaveBeenCalledWith(expect.objectContaining({ reason: 'revoked', retained: false }));
+    detachRevoked();
+
+    // 2. Guest mode (snapshot.view === null, revoked === false) is NEVER treated as revoked
+    const guestShell = Object.assign(new EventTarget(), {
+      snapshot: { revoked: false, view: null },
+    });
+    const onGuestRevoked = vi.fn();
+    const detachGuest = attachNodeRedScopeLifecycle(guestShell, {
+      onAccountRevoked: onGuestRevoked,
+    });
+    expect(onGuestRevoked).not.toHaveBeenCalled();
+    detachGuest();
+
+    // 3. Tracks stable viewKey from snapshot/detail (never ephemeral scope.viewKey),
+    //    preserves same-view transient disconnect, and detects direct viewKey switch + session-changed
+    const activeShell = Object.assign(new EventTarget(), {
+      snapshot: { revoked: false, view: { viewKey: 'view-a' } },
+    });
+    const events: string[] = [];
+    const detachActive = attachNodeRedScopeLifecycle(activeShell, {
+      onConnected: (detail) => events.push(`connected:${detail.viewKey ?? 'none'}`),
+      onTransientDisconnect: () => events.push('transient-disconnect'),
+      onAccountRevoked: (detail) => events.push(`revoked:${detail.reason ?? 'unknown'}`),
+    });
+
+    activeShell.dispatchEvent(
+      new CustomEvent('nimi:scope-change', {
+        detail: { scope: null, viewKey: 'view-a', retained: true, reason: 'transient-disconnect' },
+      }),
+    );
+    activeShell.dispatchEvent(
+      new CustomEvent('nimi:scope-change', {
+        detail: { scope: { viewKey: 'ephemeral-2' }, viewKey: 'view-a', retained: true, reason: 'connected' },
+      }),
+    );
+    activeShell.dispatchEvent(
+      new CustomEvent('nimi:scope-change', {
+        detail: { scope: {}, viewKey: 'view-b', retained: false, reason: 'connected' },
+      }),
+    );
+    activeShell.dispatchEvent(
+      new CustomEvent('nimi:scope-change', {
+        detail: { scope: null, viewKey: null, retained: false, reason: 'session-changed' },
+      }),
+    );
+
+    expect(events).toEqual([
+      'transient-disconnect',
+      'connected:view-a',
+      'revoked:session-changed',
+      'connected:view-b',
+      'revoked:session-changed',
+    ]);
+    detachActive();
+  });
+
+  it('blocks stale in-flight stream write-back after mid-stream account switch while preserving local JSON draft', async () => {
+    Object.defineProperty(shellEl, 'snapshot', {
+      configurable: true,
+      value: { revoked: false, view: { viewKey: 'view-a' } },
+    });
+
+    let releaseSecondChunk: () => void = () => undefined;
+    const secondChunkGate = new Promise<void>((resolve) => {
+      releaseSecondChunk = resolve;
+    });
+
+    const requireRuntime = vi.fn().mockResolvedValue({
+      ok: true,
+      scope: {
+        signal: new AbortController().signal,
+        client: {
+          ai: {
+            text: {
+              streamTurn: vi.fn().mockResolvedValue({
+                cancel: vi.fn().mockResolvedValue(undefined),
+                async *[Symbol.asyncIterator]() {
+                  yield { type: 'delta', text: 'Account A secret flow analysis' };
+                  await secondChunkGate;
+                  yield { type: 'delta', text: ' leaked after switch' };
+                  yield { type: 'completed' };
+                },
+              }),
+            },
+          },
+        },
+      },
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ ok: true, rev: 'r1', flows: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+
+    const controller = mountNodeRedOverlayApp(mountPoint, {
+      skipIframeBoot: true,
+      requireRuntime,
+    });
+
+    controller.openDrawer('generate');
+    const jsonEditor = document.querySelector('[data-testid="nimi-nodered-flow-json"]') as HTMLTextAreaElement;
+    jsonEditor.value = '{"label":"Local User Draft","nodes":[]}';
+    const promptInput = document.querySelector('[data-testid="nimi-architect-prompt"]') as HTMLTextAreaElement;
+    promptInput.value = 'Analyze webhook flow';
+    const runBtn = document.querySelector('[data-testid="nimi-architect-run-btn"]') as HTMLButtonElement;
+    runBtn.click();
+
+    await vi.waitFor(() => {
+      expect(controller.getGenerateOutputText()).toBe('Account A secret flow analysis');
+    });
+
+    // Direct viewKey switch mid-stream aborts and wipes Account A's prose
+    shellEl.dispatchEvent(new CustomEvent('nimi:scope-change', {
+      detail: { scope: {}, viewKey: 'view-b', retained: false, reason: 'connected' },
+    }));
+    expect(controller.getGenerateOutputText()).toBe('');
+
+    // Release aborted stream -> canceled result MUST NOT write Account A text back
+    releaseSecondChunk();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    expect(controller.getGenerateOutputText()).toBe('');
+    expect(document.querySelector('[data-testid="nimi-architect-output"]')?.textContent).not.toContain(
+      'Account A secret flow analysis',
+    );
+    expect(controller.getFlowJsonDraft()).toBe('{"label":"Local User Draft","nodes":[]}');
 
     controller.destroy();
   });
