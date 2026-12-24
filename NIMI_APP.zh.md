@@ -36,4 +36,4 @@ Node-RED 是一款低代码可视化事件驱动编程工具，可用于编排�
 ## 帮助与上游项目
 
 - Node-RED 官方文档与使用指南：https://nodered.org/docs/
-- Nimi 适配仓库与问题反馈：https://github.com/nimiplatform/node-red/issues
+- [Nimi 适配仓库](https://github.com/nimiplatform/node-red) · [反馈问题](https://github.com/nimiplatform/nimi/issues)

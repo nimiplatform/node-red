@@ -36,4 +36,4 @@ Node-RED is a low-code visual programming tool for wiring together hardware devi
 ## Help & Upstream Project
 
 - Official Node-RED documentation and user guide: https://nodered.org/docs/
-- Nimi adaptation repository and issue tracker: https://github.com/nimiplatform/node-red/issues
+- [Nimi fork](https://github.com/nimiplatform/node-red) · [Report an issue](https://github.com/nimiplatform/nimi/issues)

@@ -10,7 +10,7 @@
         "url": "git+https://github.com/nimiplatform/node-red.git"
     },
     "bugs": {
-        "url": "https://github.com/nimiplatform/node-red/issues"
+        "url": "https://github.com/nimiplatform/nimi/issues"
     },
     "private": true,
     "packageManager": "pnpm@10.34.9",

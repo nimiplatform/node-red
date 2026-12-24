@@ -74,5 +74,5 @@ metadata:
   icon: assets/icon.png
   author: OpenJS Foundation and Node-RED contributors; Nimi adaptation contributors
   homepage_url: https://github.com/nimiplatform/node-red
-  support_url: https://github.com/nimiplatform/node-red/issues
+  support_url: https://github.com/nimiplatform/nimi/issues
   release_notes: RELEASE_NOTES.md
