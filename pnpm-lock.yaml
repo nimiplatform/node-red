@@ -193,8 +193,8 @@ importers:
         specifier: ^20.3.0
         version: 20.3.1
       '@nimiplatform/app-tools':
-        specifier: ^0.18.1
-        version: 0.18.1(vite@8.3.8(@types/node@24.19.5)(esbuild@0.28.2)(sass@1.62.1)(yaml@2.9.1))
+        specifier: ^0.18.4
+        version: 0.18.4(vite@8.3.8(@types/node@24.19.5)(esbuild@0.28.2)(sass@1.62.1)(yaml@2.9.1))
       '@nimiplatform/nimi-coding':
         specifier: ^0.7.1
         version: 0.7.1
@@ -852,8 +852,8 @@ packages:
       '@capacitor/core':
         optional: true
 
-  '@nimiplatform/app-tools@0.18.1':
-    resolution: {integrity: sha512-ctdrXAwywxnd8D0UO/Qc0XTEASCptx1egWXpUyYf3VH1KV1j/jN4KE/Y1JPZ9yrlfy8InGFfA4TTpKkr0KlW1w==}
+  '@nimiplatform/app-tools@0.18.4':
+    resolution: {integrity: sha512-e0zzD0GRRQrMIWyeMuCh6oFRWtH9GRMSpgbc9SKstMNn1Azz70a1TLAiWb9izQZRKNQz7qKxWyUTCPpudJS9AA==}
     engines: {node: '>=24.24.0 <25.0.0'}
     hasBin: true
     peerDependencies:
@@ -5706,7 +5706,7 @@ snapshots:
     transitivePeerDependencies:
       - '@grpc/grpc-js'
 
-  '@nimiplatform/app-tools@0.18.1(vite@8.3.8(@types/node@24.19.5)(esbuild@0.28.2)(sass@1.62.1)(yaml@2.9.1))':
+  '@nimiplatform/app-tools@0.18.4(vite@8.3.8(@types/node@24.19.5)(esbuild@0.28.2)(sass@1.62.1)(yaml@2.9.1))':
     dependencies:
       '@napi-rs/image': 1.16.1
       pngjs: 7.0.0
